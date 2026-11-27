@@ -13,15 +13,30 @@ const adminSchema = new mongoose.Schema(
             type: String,
             required: [true, "Phone number is required"],
             unique: true,
+            trim: true,
             validate: {
                 validator: (v) => /^\+?[\d\s-]{10,}$/.test(v),
                 message: (props) => `${props.value} is not a valid phone number!`,
             },
         },
+        email: {
+            type: String,
+            lowercase: true,
+            trim: true,
+            unique: true,
+            sparse: true, // optional, but unique when present
+        },
         password: {
             type: String,
             required: [true, "Password is required"],
             minlength: [6, "Password must be at least 6 characters"],
+        },
+        // One-time password for admin login. The code is stored hashed.
+        otp: {
+            code: { type: String, default: null },
+            expiresAt: { type: Date, default: null },
+            attempts: { type: Number, default: 0 },
+            lastSentAt: { type: Date, default: null },
         },
         tokens: [
             {
@@ -47,7 +62,11 @@ adminSchema.pre("save", async function (next) {
 
 // 🔑 Generate JWT token
 adminSchema.methods.generateAuthToken = async function () {
-    const token = jwt.sign({ _id: this._id.toString() }, process.env.JWT_SECRET);
+    const token = jwt.sign(
+        { _id: this._id.toString(), role: "admin" },
+        process.env.JWT_SECRET,
+        { expiresIn: "8h" }
+    );
     this.tokens = [...this.tokens, { token }];
     await this.save();
     return token;

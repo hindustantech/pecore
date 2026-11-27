@@ -1,147 +1,118 @@
-import mongoose from "mongoose";
 import Job from "../models/Job.js";
 import Application, { APPLICATION_STATUSES } from "../models/Application.js";
+import { logger } from "../config/logger.js";
 
-/* ----------------------------- helpers ----------------------------- */
-const emailOk = (v) => /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(v);
-const normalizePhone = (v) => v.replace(/[^\d]/g, "").replace(/^91(?=\d{10}$)/, "");
+// --- Job Controllers ---
 
-const makeApplicationId = () =>
-  `AASH-${new Date().getFullYear()}-${Math.floor(100000 + Math.random() * 900000)}`;
-
-const DUPLICATE_MESSAGE = "You have already applied for this position with this email.";
-
-// Use the client's ID if valid and free, otherwise generate a new one.
-const resolveApplicationId = async (clientId) => {
-  if (typeof clientId === "string" && /^AASH-\d{4}-\d{6}$/.test(clientId)) {
-    if (!(await Application.exists({ applicationId: clientId }))) return clientId;
-  }
-  for (let i = 0; i < 5; i++) {
-    const id = makeApplicationId();
-    if (!(await Application.exists({ applicationId: id }))) return id;
-  }
-  throw new Error("Could not generate a unique application ID");
-};
-
-/* ----------------------------- controllers ----------------------------- */
-
-// GET /api/careers/jobs  (public)
 export const getJobs = async (req, res) => {
   try {
-    const jobs = await Job.find({ isActive: true }).sort({ createdAt: -1 }).lean();
+    const jobs = await Job.find({ isActive: true }).sort("-createdAt");
     res.json({ success: true, data: jobs });
-  } catch (err) {
-    console.error("getJobs:", err);
-    res.status(500).json({ success: false, message: "Could not load jobs." });
+  } catch (error) {
+    logger.error("Error fetching jobs:", error);
+    res.status(500).json({ success: false, message: "Could not fetch jobs." });
   }
 };
 
-// POST /api/careers/applications  (public)
-export const createApplication = async (req, res) => {
+// Admin: includes inactive jobs.
+export const getAllJobs = async (req, res) => {
   try {
-    const { applicationId, jobId, position, name, phone, email, about } = req.body ?? {};
-
-    // ---- validate ----
-    const errors = {};
-    if (typeof name !== "string" || name.trim().length < 2) errors.name = "Enter your full name.";
-    if (typeof phone !== "string" || normalizePhone(phone).length !== 10)
-      errors.phone = "Enter a valid 10-digit phone number.";
-    if (typeof email !== "string" || !emailOk(email.trim())) errors.email = "Enter a valid email address.";
-    if (typeof about !== "string" || about.trim().length < 50 || about.trim().length > 1000)
-      errors.about = "Write between 50 and 1000 characters about yourself.";
-    if (typeof position !== "string" || !position.trim()) errors.position = "Position is required.";
-    if (jobId && !mongoose.isValidObjectId(jobId)) errors.jobId = "Invalid job.";
-
-    if (Object.keys(errors).length > 0) {
-      return res
-        .status(422)
-        .json({ success: false, message: "Please fix the highlighted fields.", errors });
-    }
-
-    // ---- job (optional; general applications have no job) ----
-    let job = null;
-    if (jobId) {
-      job = await Job.findOne({ _id: jobId, isActive: true });
-      if (!job) return res.status(404).json({ success: false, message: "This position is no longer open." });
-    }
-
-    const cleanEmail = email.trim().toLowerCase();
-    const cleanPosition = job ? job.title : position.trim();
-
-    // ---- duplicate guard ----
-    if (await Application.exists({ email: cleanEmail, position: cleanPosition })) {
-      return res.status(409).json({ success: false, message: DUPLICATE_MESSAGE });
-    }
-
-    // ---- save ----
-    const saved = await Application.create({
-      applicationId: await resolveApplicationId(applicationId),
-      job: job ? job._id : null,
-      position: cleanPosition,
-      name: name.trim(),
-      phone: normalizePhone(phone),
-      email: cleanEmail,
-      about: about.trim(),
-    });
-
-    res.status(201).json({
-      success: true,
-      message: "Application submitted.",
-      data: { applicationId: saved.applicationId },
-    });
-  } catch (err) {
-    if (err.code === 11000) {
-      return res.status(409).json({ success: false, message: DUPLICATE_MESSAGE });
-    }
-    console.error("createApplication:", err);
-    res.status(500).json({ success: false, message: "Could not submit your application." });
+    const jobs = await Job.find().sort("-createdAt");
+    res.json({ success: true, data: jobs });
+  } catch (error) {
+    logger.error("Error fetching all jobs:", error);
+    res.status(500).json({ success: false, message: "Could not fetch jobs." });
   }
 };
 
-// GET /api/careers/applications  (ADMIN ONLY: protect with your auth middleware)
+export const createJob = async (req, res) => {
+  try {
+    const job = new Job(req.body);
+    await job.save();
+    res.status(201).json({ success: true, data: job });
+  } catch (error) {
+    logger.error("Error creating job:", error);
+    res.status(400).json({ success: false, message: error.message });
+  }
+};
+
+export const updateJob = async (req, res) => {
+  try {
+    const job = await Job.findByIdAndUpdate(req.params.id, req.body, { new: true, runValidators: true });
+    if (!job) return res.status(404).json({ success: false, message: "Job not found." });
+    res.json({ success: true, data: job });
+  } catch (error) {
+    logger.error("Error updating job:", error);
+    res.status(400).json({ success: false, message: error.message });
+  }
+};
+
+export const deleteJob = async (req, res) => {
+  try {
+    const job = await Job.findByIdAndDelete(req.params.id);
+    if (!job) return res.status(404).json({ success: false, message: "Job not found." });
+    // Cleanup: delete applications for this job? Or just keep them orphaned.
+    res.json({ success: true, message: "Job deleted." });
+  } catch (error) {
+    logger.error("Error deleting job:", error);
+    res.status(500).json({ success: false, message: "Could not delete job." });
+  }
+};
+
+// --- Application Controllers ---
+
 export const getApplications = async (req, res) => {
   try {
-    const page = Math.max(parseInt(req.query.page, 10) || 1, 1);
-    const limit = Math.min(parseInt(req.query.limit, 10) || 20, 100);
-
-    const filter = {};
-    if (APPLICATION_STATUSES.includes(req.query.status)) filter.status = req.query.status;
-    if (typeof req.query.position === "string") filter.position = req.query.position;
-
-    const [items, total] = await Promise.all([
-      Application.find(filter)
-        .sort({ createdAt: -1 })
-        .skip((page - 1) * limit)
-        .limit(limit)
-        .lean(),
-      Application.countDocuments(filter),
-    ]);
-
-    res.json({ success: true, data: items, meta: { page, limit, total } });
-  } catch (err) {
-    console.error("getApplications:", err);
-    res.status(500).json({ success: false, message: "Could not load applications." });
+    const apps = await Application.find().populate("job", "title department").sort("-createdAt");
+    res.json({ success: true, data: apps });
+  } catch (error) {
+    logger.error("Error fetching applications:", error);
+    res.status(500).json({ success: false, message: "Could not fetch applications." });
   }
 };
 
-// PATCH /api/careers/applications/:id/status  (ADMIN ONLY)
-export const updateApplicationStatus = async (req, res) => {
+export const applyForJob = async (req, res) => {
   try {
-    const { status } = req.body ?? {};
-    if (!APPLICATION_STATUSES.includes(status)) {
-      return res.status(422).json({ success: false, message: "Invalid status." });
+    const { email, position, jobId } = req.body;
+    if (!email || !position) {
+      return res.status(400).json({ success: false, message: "Email and position are required." });
     }
 
-    const updated = await Application.findOneAndUpdate(
-      { applicationId: String(req.params.id) },
-      { status },
-      { new: true }
-    );
-    if (!updated) return res.status(404).json({ success: false, message: "Application not found." });
+    const existing = await Application.findOne({ email, position });
+    if (existing) {
+      return res.status(400).json({ success: false, message: "You have already applied for this position." });
+    }
 
-    res.json({ success: true, data: updated });
-  } catch (err) {
-    console.error("updateApplicationStatus:", err);
-    res.status(500).json({ success: false, message: "Could not update status." });
+    const count = await Application.countDocuments();
+    const applicationId = req.body.applicationId || `APP-${Date.now()}-${count + 1}`;
+
+    const app = new Application({
+      ...req.body,
+      job: jobId || null,
+      applicationId,
+    });
+    await app.save();
+    res.status(201).json({ success: true, data: app });
+  } catch (error) {
+    logger.error("Error applying for job:", error);
+    if (error?.code === 11000) {
+      return res.status(400).json({ success: false, message: "You have already applied for this position." });
+    }
+    res.status(400).json({ success: false, message: error.message });
+  }
+};
+
+export const updateApplicationStatus = async (req, res) => {
+  try {
+    const { status } = req.body;
+    if (!APPLICATION_STATUSES.includes(status)) {
+      return res.status(400).json({ success: false, message: "Invalid status." });
+    }
+    const app = await Application.findByIdAndUpdate(req.params.id, { status }, { new: true });
+    if (!app) return res.status(404).json({ success: false, message: "Application not found." });
+    res.json({ success: true, data: app });
+  } catch (error) {
+    logger.error("Error updating application:", error);
+    res.status(400).json({ success: false, message: error.message });
   }
 };
