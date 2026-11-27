@@ -15,7 +15,7 @@ import darsboardroute from './routes/dashboardRoute.js';
 import adminRout from './routes/admin.js'
 import companyLeadRoutes from "./routes/companyLeadRoutes.js";
 import enqueryRoutes from "./routes/Enquery.js";
-
+import careerRoutes from "./routes/careerRoutes.js";
 dotenv.config();
 const app = express();
 const PORT = process.env.PORT || 3000;
@@ -49,6 +49,8 @@ app.use("/api/dashboard", darsboardroute);
 app.use("/api/adminRout", adminRout);
 app.use("/api/v1/company-leads", companyLeadRoutes);
 app.use("/api/v1/enqueries", enqueryRoutes);
+app.use("/api/careers", careerRoutes);
+
 app.use(errorHandler);
 
 const startServer = async () => {
