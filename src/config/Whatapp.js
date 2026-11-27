@@ -7,13 +7,14 @@ dotenv.config();
 const WHATSAPP_API_KEY = process.env.WHATSAPP_API_KEY;
 const WHATSAPP_SEND = process.env.WHATSAPP_SEND_OTP_URL;
 const WHATSAPP_TEMPLATE_NAME = process.env.WHATSAPP_TEMPLATE_NAME || "otp";
-
 const WHATSAPP_VERIFY = process.env.WHATSAPP_VERIFY_OTP_URL;
-const generateRandomOtp = () => {
-    return Math.floor(100000 + Math.random() * 900000).toString(); // Generates a 6-digit OTP
-};
 
-// Extract the UID from the provider send-OTP response
+// Generate 4-digit OTP (1000-9999)
+export function generateRandomOtp() {
+    return Math.floor(1000 + Math.random() * 9000).toString();
+}
+
+// Extract UID from provider response
 export function extractUid(responseData) {
     if (!responseData) return null;
     if (typeof responseData === "string") return responseData;
@@ -27,25 +28,37 @@ export function extractUid(responseData) {
     );
 }
 
-// Send OTP
+// Send OTP via WhatsApp (sessionId required)
 export async function sendWhatsAppOtp(mobile, otp) {
     const number = mobile;
     try {
         console.log("Sending OTP to:", number);
         console.log("Sending OTP to:", otp);
 
+        // Only include header if media ID is set
+        const header = process.env.WHATSAPP_MEDIA_ID 
+            ? { 
+                type: "image", 
+                id: process.env.WHATSAPP_MEDIA_ID 
+            } 
+            : undefined;
+
         const body = {
-            sessionId: process.env.WHATSAPP_SESSION_ID,
+            sessionId: process.env.WHATSAPP_SESSION_ID, // REQUIRED
             to: number,
             templateName: process.env.WHATSAPP_TEMPLATE_NAME || "otp",
             languageCode: process.env.WHATSAPP_LANGUAGE_CODE || "en",
             templateParams: [otp],
             templateBodyText: "*{{1}}* is your verification code. For your security, do not share this code.",
-            header: {
-                type: "image",
-                id: process.env.WHATSAPP_MEDIA_ID || ""
-            },
-            components: [otp]
+            ...(process.env.WHATSAPP_MEDIA_ID && {
+                header: {
+                    type: "image",
+                    id: process.env.WHATSAPP_MEDIA_ID
+                }
+            }),
+            ...(process.env.WHATSAPP_MEDIA_ID && {
+                components: [otp]
+            })
         };
 
         const url = WHATSAPP_SEND;
@@ -68,7 +81,6 @@ export async function sendWhatsAppOtp(mobile, otp) {
         };
     } catch (err) {
         console.error("WhatsApp OTP Send Error:", err?.response?.data || err.message);
-
         return {
             success: false,
             error: err?.response?.data || err.message,
@@ -78,31 +90,23 @@ export async function sendWhatsAppOtp(mobile, otp) {
     }
 }
 
-
-
 // Verify OTP
 export async function verifyWhatsAppOtp(uid, otp) {
     try {
-       
-
         const url = `${WHATSAPP_VERIFY}?apikey=${WHATSAPP_API_KEY}&uid=${uid}&otp=${otp}`;
-
+        
         const resp = await axios.get(url, {
             headers: { Accept: "application/json" },
             timeout: 30000,
         });
-
+        
         const data = resp?.data || {};
-       
-       
-
         return {
             success: true,
             data,
         };
     } catch (err) {
-        
-
+        console.error("WhatsApp OTP Verify Error:", err?.response?.data || err.message);
         return {
             success: false,
             error: err?.response?.data || err.message,
